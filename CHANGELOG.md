@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [Unreleased]
 
+### Added
+
+- 测试库插件时检查插件包及父包中的 `py.typed`，未找到时提示作者检查 PEP 561 类型标记
+
 ## [4.5.1] - 2026-07-03
 
 ### Fixed

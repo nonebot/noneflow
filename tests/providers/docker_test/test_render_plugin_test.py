@@ -1,5 +1,66 @@
+import runpy
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 from inline_snapshot import snapshot
 from nonebug import App
+
+
+@pytest.mark.parametrize(
+    ("plugin_type", "marker", "should_warn"),
+    [
+        ("library", None, True),
+        ("library", "demo/sub", False),
+        ("library", "demo", False),
+        ("application", None, False),
+    ],
+)
+async def test_runner_typing_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin_type: str,
+    marker: str | None,
+    should_warn: bool,
+):
+    from src.providers.docker_test.render import render_runner
+
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "demo" / "sub"
+    package.mkdir(parents=True)
+    if marker:
+        (tmp_path / marker / "py.typed").touch()
+
+    for name, path in (("demo", package.parent), ("demo.sub", package)):
+        module = ModuleType(name)
+        module.__path__ = [str(path)]
+        monkeypatch.setitem(sys.modules, name, module)
+    metadata = SimpleNamespace(
+        name="demo",
+        description="",
+        usage="",
+        type=plugin_type,
+        homepage=None,
+        supported_adapters=None,
+        config=None,
+    )
+    plugin = SimpleNamespace(metadata=metadata, module=sys.modules["demo.sub"])
+    logger = Mock()
+    monkeypatch.setattr("nonebot.init", Mock())
+    monkeypatch.setattr("nonebot.load_plugin", Mock(return_value=plugin))
+    monkeypatch.setattr("nonebot.logger", logger)
+    runner = tmp_path / "runner.py"
+    runner.write_text(await render_runner("demo.sub", []), encoding="utf-8")
+    runpy.run_path(str(runner))
+
+    assert (tmp_path / "metadata.json").is_file()
+    if should_warn:
+        logger.warning.assert_called_once()
+        assert "py.typed" in logger.warning.call_args.args[0]
+    else:
+        logger.warning.assert_not_called()
 
 
 async def test_render_runner(app: App):
@@ -10,6 +71,8 @@ async def test_render_runner(app: App):
     assert comment == snapshot(
         """\
 import json
+import sys
+from pathlib import Path
 
 from nonebot import init, load_plugin, logger, require
 from pydantic import BaseModel
@@ -22,6 +85,16 @@ class SetEncoder(json.JSONEncoder):
         return json.JSONEncoder.default(self, o)
 
 
+def has_typing_marker(module):
+    name = module.__name__
+    while name:
+        paths = getattr(sys.modules.get(name), "__path__", ())
+        if any((Path(path) / "py.typed").is_file() for path in paths):
+            return True
+        name = name.rpartition(".")[0]
+    return False
+
+
 init()
 plugin = load_plugin("nonebot_plugin_treehelp")
 
@@ -29,6 +102,9 @@ if not plugin:
     exit(1)
 else:
     if plugin.metadata:
+        if plugin.metadata.type == "library" and not has_typing_marker(plugin.module):
+            logger.warning("未找到 py.typed，请检查库插件的安装包是否包含 PEP 561 类型标记")
+
         metadata = {
             "name": plugin.metadata.name,
             "desc": plugin.metadata.description,
